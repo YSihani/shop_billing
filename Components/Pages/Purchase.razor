@@ -1,0 +1,104 @@
+@page "/purchase"
+@inject BillingService Svc
+@inject IJSRuntime JS
+<PageTitle>Purchase bill</PageTitle>
+<div class="g g2">
+  <div class="c">
+    <h1>Stock in from a purchase bill</h1>
+    <div class="row"><input placeholder="Supplier" @bind="supplier" /><input placeholder="Supplier invoice no." @bind="invoice" /></div>
+    <div class="row mt">
+      <input placeholder="Scan barcode or type product name, then Enter" value="@scan" @oninput="OnInput" @onkeydown="OnKey" />
+      <button class="s f0" @onclick="Camera">Camera scan</button>
+    </div>
+    @if (matches.Count > 0)
+    {
+      <div class="res">@foreach (var p in matches) {<div @onclick="() => AddLine(p, 1, p.Cost)">@p.Name <span class="mu">· stock @p.Stock</span></div>}</div>
+    }
+    @if (msg != null) { <div class="msg">@msg</div> }
+    <div class="w">
+      <table>
+        <tr><th>Item</th><th>Qty in</th><th>Cost each</th><th class="r">Amount</th><th></th></tr>
+        @foreach (var l in lines)
+        {
+          <tr>
+            <td>@l.P.Name<div class="mu sm">now @l.P.Stock in stock</div></td>
+            <td><input type="number" min="1" @bind="l.Qty" /></td>
+            <td><input type="number" min="0" step="0.01" @bind="l.Cost" /></td>
+            <td class="r">@Fmt.Rs(l.Qty * l.Cost)</td>
+            <td><button class="x" @onclick="() => lines.Remove(l)">✕</button></td>
+          </tr>
+        }
+        @if (lines.Count == 0) { <tr><td colspan="5" class="mu">Scan the items on the supplier's bill, or paste them on the right.</td></tr> }
+      </table>
+    </div>
+    <div class="tot big"><span>Bill value</span><span>@Fmt.Rs(lines.Sum(l => l.Qty * l.Cost))</span></div>
+    <div class="row mt"><button class="b" @onclick="SavePurchase">Add to stock</button><button class="s" @onclick="() => lines.Clear()">Clear</button></div>
+  </div>
+  <div class="c">
+    <h1>Paste the bill's lines</h1>
+    <p class="mu">One item per line: barcode or exact name, quantity, cost each. Commas or tabs both work.</p>
+    <textarea rows="7" @bind="paste" placeholder="8901058852318, 48, 11.5&#10;Toor dal 1kg, 10, 141"></textarea>
+    <div class="row mt"><button class="b" @onclick="Import">Read lines</button></div>
+    <h2>Recent purchases</h2>
+    @foreach (var p in recent) { <div class="tot"><span>@(p.Supplier == "" ? "Supplier" : p.Supplier) @p.InvoiceNo <span class="mu">@p.CreatedAt.ToString("dd MMM")</span></span><span>@Fmt.Rs(p.Total)</span></div> }
+    @if (recent.Count == 0) { <span class="mu">None yet.</span> }
+  </div>
+</div>
+@code {
+  class PurLine { public Product P = new(); public int Qty = 1; public decimal Cost; }
+  List<PurLine> lines = new(); List<Product> matches = new(); List<PurchaseBill> recent = new();
+  string supplier = "", invoice = "", scan = "", paste = ""; string? msg;
+
+  protected override async Task OnInitializedAsync() => recent = await Svc.RecentPurchasesAsync();
+  async Task OnInput(ChangeEventArgs e)
+  {
+    scan = e.Value?.ToString() ?? "";
+    matches = scan.Trim().Length == 0 ? new() : await Svc.ProductsAsync(scan, 8);
+  }
+  async Task OnKey(KeyboardEventArgs e) { if (e.Key == "Enter") await Scan(scan); }
+  async Task Scan(string code)
+  {
+    var p = await Svc.FindExactAsync(code) ?? (matches.Count == 1 ? matches[0] : null);
+    if (p == null) { msg = "No product matches. Add it under Inventory first."; return; }
+    AddLine(p, 1, p.Cost);
+  }
+  void AddLine(Product p, int qty, decimal cost)
+  {
+    var l = lines.FirstOrDefault(x => x.P.Id == p.Id);
+    if (l == null) lines.Add(new PurLine { P = p, Qty = qty, Cost = cost }); else { l.Qty += qty; l.Cost = cost; }
+    scan = ""; matches.Clear(); msg = null;
+  }
+  async Task Import()
+  {
+    var miss = new List<string>();
+    foreach (var raw in paste.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+    {
+      var a = raw.Split(new[] { ',', '\t' }).Select(s => s.Trim()).ToArray();
+      if (a[0] == "") continue;
+      var p = await Svc.FindExactAsync(a[0]);
+      if (p == null) { miss.Add(a[0]); continue; }
+      int.TryParse(a.ElementAtOrDefault(1), out var q); if (q < 1) q = 1;
+      var c = p.Cost;
+      if (a.Length > 2 && decimal.TryParse(a[2], NumberStyles.Any, CultureInfo.InvariantCulture, out var cc)) c = cc;
+      AddLine(p, q, c);
+    }
+    paste = "";
+    msg = miss.Count > 0 ? "Not in your products: " + string.Join(", ", miss.Take(3)) + ". Add them under Inventory first." : null;
+  }
+  async Task SavePurchase()
+  {
+    try
+    {
+      await Svc.SavePurchaseAsync(supplier, invoice, lines.Select(l => (l.P.Id, l.Qty, l.Cost)).ToList());
+      lines.Clear(); supplier = invoice = ""; msg = "Stock updated."; recent = await Svc.RecentPurchasesAsync();
+    }
+    catch (InvalidOperationException ex) { msg = ex.Message; }
+  }
+  async Task Camera()
+  {
+    var r = await JS.InvokeAsync<string?>("shopScan.scan");
+    if (r == null) return;
+    if (r.StartsWith("ERR:")) { msg = "Camera scanning isn't available here. Type the barcode instead."; return; }
+    await Scan(r);
+  }
+}

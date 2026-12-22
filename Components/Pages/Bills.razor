@@ -1,0 +1,60 @@
+@page "/bills"
+@page "/bills/{Id:int}"
+@inject BillingService Svc
+<PageTitle>All bills</PageTitle>
+<div class="g @(selected != null ? "g2" : "")">
+  <div class="c">
+    <h1>All bills</h1>
+    <input placeholder="Search by bill number or customer" @bind="q" @bind:after="Load" />
+    <div class="w">
+      <table>
+        <tr><th>Bill</th><th>Date</th><th>Customer</th><th>Paid by</th><th class="r">Total</th></tr>
+        @foreach (var b in bills)
+        {
+          <tr style="cursor:pointer" @onclick="() => Open(b.Id)">
+            <td>@b.No</td><td>@b.CreatedAt.ToString("dd MMM, HH:mm")</td><td>@(b.Customer == "" ? "Walk-in" : b.Customer)</td><td>@Modes(b)</td><td class="r">@Fmt.Rs(b.Total)</td>
+          </tr>
+        }
+        @if (bills.Count == 0) { <tr><td colspan="5" class="mu">No bills yet. Saved bills appear here.</td></tr> }
+      </table>
+    </div>
+  </div>
+  @if (selected != null)
+  {
+    <div class="c">
+      <h1>Tax invoice @selected.No</h1>
+      <div class="mu">@selected.CreatedAt.ToString("dd MMM yyyy, HH:mm") · @(selected.Customer == "" ? "Walk-in" : selected.Customer)</div>
+      <table>
+        <tr><th>Item</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">GST</th><th class="r">Amount</th></tr>
+        @foreach (var l in selected.Lines)
+        {
+          <tr><td>@l.Name @if (l.Price < l.Mrp) {<div class="mu sm">MRP @Fmt.Rs(l.Mrp)</div>}</td><td class="r">@l.Qty</td><td class="r">@Fmt.Rs(l.Price)</td><td class="r">@l.Gst%</td><td class="r">@Fmt.Rs(l.Qty * l.Price)</td></tr>
+        }
+      </table>
+      <div class="tot"><span>Discount</span><span>− @Fmt.Rs(selected.Discount)</span></div>
+      <div class="tot mu"><span>Taxable value</span><span>@Fmt.Rs(selected.Taxable)</span></div>
+      <div class="tot mu"><span>CGST</span><span>@Fmt.Rs(selected.GstAmount / 2)</span></div>
+      <div class="tot mu"><span>SGST</span><span>@Fmt.Rs(selected.GstAmount / 2)</span></div>
+      <div class="tot big"><span>Total</span><span>@Fmt.Rs(selected.Total)</span></div>
+      <p class="mu">Paid: cash @Fmt.Rs(selected.Cash), UPI @Fmt.Rs(selected.Upi), card @Fmt.Rs(selected.Card)@if (selected.Due > 0) {<b class="bad">, credit due @Fmt.Rs(selected.Due)</b>}</p>
+    </div>
+  }
+</div>
+@code {
+  [Parameter] public int? Id { get; set; }
+  List<Bill> bills = new(); Bill? selected; string q = "";
+
+  protected override async Task OnParametersSetAsync()
+  {
+    await Load();
+    selected = Id == null ? null : await Svc.BillAsync(Id.Value);
+  }
+  async Task Load() => bills = await Svc.BillsAsync(q);
+  async Task Open(int id) => selected = await Svc.BillAsync(id);
+  static string Modes(Bill b)
+  {
+    var m = new List<string>();
+    if (b.Cash > 0) m.Add("cash"); if (b.Upi > 0) m.Add("UPI"); if (b.Card > 0) m.Add("card"); if (b.Due > 0) m.Add("credit");
+    return string.Join(" + ", m);
+  }
+}

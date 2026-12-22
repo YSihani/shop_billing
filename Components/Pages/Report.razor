@@ -1,0 +1,28 @@
+@page "/report"
+@inject BillingService Svc
+<PageTitle>Daily report</PageTitle>
+<div class="c">
+  <div class="row"><h1 style="margin:0">Report for</h1><input type="date" @bind="day" @bind:after="Load" /></div>
+  @if (r != null)
+  {
+    <div class="stat mt">
+      <div>Sales<b>@Fmt.Rs(r.Sales)</b></div><div>Bills<b>@r.Count</b></div><div>GST collected<b>@Fmt.Rs(r.Gst)</b></div>
+      <div>Discounts given<b>@Fmt.Rs(r.Discount)</b></div><div>Purchases booked<b>@Fmt.Rs(r.Purchases)</b></div>
+    </div>
+    <h2>By payment mode</h2>
+    <div class="stat">
+      <div>Cash<b>@Fmt.Rs(r.Cash)</b></div><div>UPI<b>@Fmt.Rs(r.Upi)</b></div><div>Card<b>@Fmt.Rs(r.Card)</b></div><div>Credit due<b class="bad">@Fmt.Rs(r.Due)</b></div>
+    </div>
+    <h2>Top sellers</h2>
+    @foreach (var (name, qty) in r.Top) { <div class="tot"><span>@name</span><span>@qty sold</span></div> }
+    @if (r.Top.Count == 0) { <span class="mu">No sales on this date.</span> }
+    <h2>Running low (@r.Low.Count)</h2>
+    @foreach (var p in r.Low) { <div class="tot"><span>@p.Name</span><span class="bad">@p.Stock left</span></div> }
+    @if (r.Low.Count == 0) { <span class="mu">Everything is above its alert level.</span> }
+  }
+</div>
+@code {
+  DateTime day = DateTime.Today; DayReport? r;
+  protected override async Task OnInitializedAsync() => await Load();
+  async Task Load() => r = await Svc.ReportAsync(day);
+}

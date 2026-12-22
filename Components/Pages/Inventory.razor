@@ -1,0 +1,76 @@
+@page "/inventory"
+@inject BillingService Svc
+@inject IJSRuntime JS
+<PageTitle>Inventory</PageTitle>
+<div class="g g2">
+  <div class="c">
+    <h1>In-store stock (@items.Count products)</h1>
+    <input placeholder="Search by name or barcode" @bind="q" @bind:after="Load" />
+    <div class="w">
+      <table>
+        <tr><th>Product</th><th class="r">Price</th><th class="r">Stock</th><th></th></tr>
+        @foreach (var p in items)
+        {
+          <tr>
+            <td>@p.Name<div class="mu sm">@(p.Barcode == "" ? "no barcode" : p.Barcode) · GST @p.Gst%</div></td>
+            <td class="r">@Fmt.Rs(p.Price)</td>
+            <td class="r">@p.Stock @if (p.Stock <= p.MinStock) {<span class="pill">low</span>}</td>
+            <td><button class="s" @onclick="() => Edit(p)">Edit</button></td>
+          </tr>
+        }
+        @if (items.Count == 0) { <tr><td colspan="4" class="mu">No products yet. Add one on the right.</td></tr> }
+      </table>
+    </div>
+  </div>
+  <div class="c">
+    <h1>@(form.Id == 0 ? "Add product" : "Edit product")</h1>
+    @if (msg != null) { <div class="msg">@msg</div> }
+    <label class="lab">Barcode</label>
+    <div class="row"><input @bind="form.Barcode" /><button class="s f0" @onclick="Camera">Scan</button></div>
+    <label class="lab">Name</label><input @bind="form.Name" />
+    <div class="row">
+      <div><label class="lab">Selling price (MRP)</label><input type="number" min="0" step="0.01" @bind="form.Price" /></div>
+      <div><label class="lab">Cost price</label><input type="number" min="0" step="0.01" @bind="form.Cost" /></div>
+    </div>
+    <div class="row">
+      <div><label class="lab">GST %</label><select @bind="form.Gst">@foreach (var g in new[] { 0, 5, 12, 18, 28 }) {<option value="@g">@g</option>}</select></div>
+      <div><label class="lab">Stock</label><input type="number" min="0" @bind="form.Stock" /></div>
+      <div><label class="lab">Low-stock alert at</label><input type="number" min="0" @bind="form.MinStock" /></div>
+    </div>
+    <div class="row mt">
+      <button class="b" @onclick="SaveProduct">Save product</button>
+      @if (form.Id != 0)
+      {
+        <button class="s" @onclick="Reset">Cancel</button>
+        <button class="x f0" @onclick="Delete">Delete</button>
+      }
+    </div>
+  </div>
+</div>
+@code {
+  [SupplyParameterFromQuery] public string? Barcode { get; set; }
+  List<Product> items = new(); Product form = new(); string q = ""; string? msg;
+
+  protected override async Task OnInitializedAsync() => await Load();
+  protected override void OnParametersSet()
+  {
+    if (!string.IsNullOrEmpty(Barcode) && form.Id == 0 && form.Barcode == "") form.Barcode = Barcode;
+  }
+  async Task Load() => items = await Svc.ProductsAsync(q);
+  void Edit(Product p) { form = p.Copy(); msg = null; }
+  void Reset() { form = new(); msg = null; }
+
+  async Task SaveProduct()
+  {
+    try { await Svc.SaveProductAsync(form); form = new(); msg = "Product saved."; await Load(); }
+    catch (InvalidOperationException ex) { msg = ex.Message; }
+  }
+  async Task Delete() { await Svc.DeleteProductAsync(form.Id); form = new(); msg = "Product deleted."; await Load(); }
+  async Task Camera()
+  {
+    var r = await JS.InvokeAsync<string?>("shopScan.scan");
+    if (r == null) return;
+    if (r.StartsWith("ERR:")) { msg = "Camera scanning isn't available here. Type the barcode instead."; return; }
+    form.Barcode = r;
+  }
+}

@@ -1,0 +1,146 @@
+@page "/"
+@inject BillingService Svc
+@inject CartState Cart
+@inject IJSRuntime JS
+@inject NavigationManager Nav
+<PageTitle>Billing</PageTitle>
+@{ var t = Cart.Calc(); var paid = (Cart.Cash ?? 0) + (Cart.Upi ?? 0) + (Cart.Card ?? 0); }
+<div class="g g2">
+  <div class="c">
+    <h1>Current bill</h1>
+    <div class="row">
+      <input placeholder="Scan barcode or type product name, then Enter" value="@scan" @oninput="OnInput" @onkeydown="OnKey" autofocus />
+      <button class="s f0" @onclick="Camera">Camera scan</button>
+    </div>
+    @if (matches.Count > 0)
+    {
+      <div class="res">
+        @foreach (var p in matches)
+        {
+          <div @onclick="() => Add(p)">@p.Name <span class="mu">· @Fmt.Rs(p.Price) · stock @p.Stock</span></div>
+        }
+      </div>
+    }
+    @if (msg != null) { <div class="msg">@msg</div> }
+    <div class="w">
+      <table>
+        <tr><th>Item</th><th>Qty</th><th>Price</th><th class="r">Amount</th><th></th></tr>
+        @foreach (var l in Cart.Lines.ToList())
+        {
+          <tr>
+            <td>@l.Name<div class="mu sm">GST @l.Gst% @if (l.Price < l.Mrp) {<text>· discount @Fmt.Rs((l.Mrp - l.Price) * l.Qty)</text>}</div></td>
+            <td><input type="number" min="1" @bind="l.Qty" @bind:after="() => Fix(l)" /></td>
+            <td><input type="number" min="0" step="0.01" @bind="l.Price" @bind:after="() => Fix(l)" /></td>
+            <td class="r">@Fmt.Rs(l.Qty * l.Price)</td>
+            <td><button class="x" aria-label="Remove" @onclick="() => Cart.Lines.Remove(l)">✕</button></td>
+          </tr>
+        }
+        @if (Cart.Lines.Count == 0) { <tr><td colspan="5" class="mu">Nothing on this bill yet. Scan a product to start.</td></tr> }
+      </table>
+    </div>
+    @if (held.Count > 0)
+    {
+      <h2>Held bills</h2>
+      @foreach (var h in held)
+      {
+        <div class="row mt">
+          <span>@(string.IsNullOrEmpty(h.Customer) ? "Walk-in" : h.Customer) · @h.Items items · @Fmt.Rs(h.Total)</span>
+          <button class="s f0" @onclick="() => Resume(h)">Resume</button>
+          <button class="x f0" @onclick="() => DeleteHeld(h)">Delete</button>
+        </div>
+      }
+    }
+  </div>
+  <div class="c">
+    <h1>Totals and payment</h1>
+    <div class="tot"><span>Subtotal (GST included)</span><span>@Fmt.Rs(t.Sub)</span></div>
+    <div class="tot"><span>Bill discount</span><span>− @Fmt.Rs(t.Disc)</span></div>
+    <div class="tot mu"><span>Taxable value</span><span>@Fmt.Rs(t.Taxable)</span></div>
+    <div class="tot mu"><span>CGST + SGST</span><span>@Fmt.Rs(t.Gst)</span></div>
+    <div class="tot big"><span>Total</span><span>@Fmt.Rs(t.Total)</span></div>
+    <label class="lab">Bill discount (₹)</label>
+    <input type="number" min="0" step="0.01" @bind="Cart.Discount" />
+    <label class="lab">Customer name or phone (optional)</label>
+    <input @bind="Cart.Customer" />
+    <label class="lab">Payment: leave blank for full cash, or split across modes</label>
+    <div class="row">
+      <input type="number" min="0" step="0.01" placeholder="Cash" @bind="Cart.Cash" />
+      <input type="number" min="0" step="0.01" placeholder="UPI" @bind="Cart.Upi" />
+      <input type="number" min="0" step="0.01" placeholder="Card" @bind="Cart.Card" />
+    </div>
+    @if (paid > 0) { <div class="tot"><span>@(paid > t.Total ? "Return change" : "Due (credit)")</span><span>@Fmt.Rs(Math.Abs(t.Total - paid))</span></div> }
+    <div class="row mt">
+      <button class="b" @onclick="Save">Save bill</button>
+      <button class="s" @onclick="Hold">Hold</button>
+      <button class="s" @onclick="Clear">Clear</button>
+    </div>
+    @if (lastBill != null) { <p class="mu">Last saved: <a href="bills/@lastBill.Id">@lastBill.No</a></p> }
+  </div>
+</div>
+@code {
+  string scan = ""; string? msg; Bill? lastBill;
+  List<Product> matches = new(); List<HeldBill> held = new();
+
+  protected override async Task OnInitializedAsync() => held = await Svc.HeldAsync();
+
+  async Task OnInput(ChangeEventArgs e)
+  {
+    scan = e.Value?.ToString() ?? "";
+    matches = scan.Trim().Length == 0 ? new() : await Svc.ProductsAsync(scan, 8);
+  }
+  async Task OnKey(KeyboardEventArgs e) { if (e.Key == "Enter") await Scan(scan); }
+
+  async Task Scan(string code)
+  {
+    code = code.Trim(); if (code == "") return;
+    var p = await Svc.ByBarcodeAsync(code);
+    if (p == null && matches.Count == 1) p = matches[0];
+    if (p != null) { Add(p); return; }
+    if (code.Length >= 6 && code.All(char.IsDigit)) { Nav.NavigateTo("inventory?barcode=" + Uri.EscapeDataString(code)); return; }
+    msg = "No product matches. Add it under Inventory.";
+  }
+
+  void Add(Product p)
+  {
+    var l = Cart.Lines.FirstOrDefault(x => x.ProductId == p.Id);
+    var n = (l?.Qty ?? 0) + 1;
+    if (n > p.Stock) { msg = $"Only {p.Stock} of {p.Name} in stock."; return; }
+    if (l == null) Cart.Lines.Add(new CartLine { ProductId = p.Id, Name = p.Name, Gst = p.Gst, Mrp = p.Price, Cost = p.Cost, Price = p.Price, Stock = p.Stock });
+    else l.Qty = n;
+    msg = null; scan = ""; matches.Clear();
+  }
+
+  void Fix(CartLine l)
+  {
+    if (l.Qty < 1) l.Qty = 1;
+    if (l.Qty > l.Stock) { l.Qty = l.Stock; msg = $"Only {l.Stock} of {l.Name} in stock."; }
+    if (l.Price > l.Mrp) { l.Price = l.Mrp; msg = "Price can't go above the list price."; }
+    if (l.Cost > 0 && l.Price < l.Cost) { l.Price = l.Cost; msg = "Price can't go below cost."; }
+  }
+
+  async Task Camera()
+  {
+    var r = await JS.InvokeAsync<string?>("shopScan.scan");
+    if (r == null) return;
+    if (r.StartsWith("ERR:")) { msg = r == "ERR:denied" ? "Camera permission was blocked." : "This browser can't scan with the camera. Use a USB scanner or type the code."; return; }
+    await Scan(r);
+  }
+
+  async Task Save()
+  {
+    try { lastBill = await Svc.SaveBillAsync(Cart); Cart.Clear(); msg = $"Saved {lastBill.No}."; }
+    catch (InvalidOperationException ex) { msg = ex.Message; }
+  }
+  async Task Hold()
+  {
+    try { await Svc.HoldAsync(Cart); Cart.Clear(); held = await Svc.HeldAsync(); msg = "Bill held."; }
+    catch (InvalidOperationException ex) { msg = ex.Message; }
+  }
+  async Task Resume(HeldBill h)
+  {
+    if (Cart.Lines.Count > 0) { msg = "Hold or clear the current bill first."; return; }
+    await Svc.ResumeAsync(h.Id, Cart); held = await Svc.HeldAsync();
+  }
+  async Task DeleteHeld(HeldBill h) { await Svc.DeleteHeldAsync(h.Id); held = await Svc.HeldAsync(); }
+  void Clear() { Cart.Clear(); msg = null; }
+}
